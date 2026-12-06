@@ -1,94 +1,123 @@
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <TFT_eSPI.h>
-
-#define WIFI_SSID "Money is your life"
-#define WIFI_PASS "Seangsovantha168"
-
-static const char* GEO_URL = "https://api.ipgeolocation.io/ipgeo?apiKey=b9e5ab841db949929322ed932572e7d4";
-
-static TFT_eSPI tft;
-static TFT_eSprite canvas(&tft);
-static String cityText = "Loading...";
-static String ipText = "---";
-static uint32_t lastFetchMs = 0;
-
-static String extractJsonString(const String& json, const char* key) {
-  String pat = String("\"") + key + "\":\"";
-  int start = json.indexOf(pat);
-  if (start < 0) return "";
-  start += pat.length();
-  int end = json.indexOf("\"", start);
-  if (end < 0) return "";
-  return json.substring(start, end);
-}
-
-static void fetchIpGeo() {
-  if (WiFi.status() != WL_CONNECTED) return;
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  if (http.begin(client, GEO_URL)) {
-    int code = http.GET();
-    if (code == HTTP_CODE_OK) {
-      String body = http.getString();
-      String c = extractJsonString(body, "city");
-      String q = extractJsonString(body, "ip");
-      if (c.length() > 0) cityText = c;
-      if (q.length() > 0) ipText = q;
-    } else {
-      cityText = "HTTP " + String(code);
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moto GPS Speed Sender</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #111;
+      color: #fff;
+      padding: 20px;
+      margin: 0;
     }
-    http.end();
-  } else {
-    cityText = "Begin fail";
-  }
-}
+    .box {
+      max-width: 420px;
+      margin: auto;
+      background: #1c1c1c;
+      padding: 20px;
+      border-radius: 10px;
+    }
+    input, button {
+      width: 100%;
+      padding: 12px;
+      margin-top: 10px;
+      font-size: 16px;
+      box-sizing: border-box;
+      border-radius: 6px;
+      border: none;
+    }
+    button {
+      background: #00b894;
+      color: #000;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    .speed {
+      font-size: 48px;
+      font-weight: bold;
+      color: #00cec9;
+      text-align: center;
+      margin: 20px 0 8px;
+    }
+    .status {
+      font-size: 14px;
+      color: #ccc;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>TTGO GPS Speed Sender</h2>
+    <label for="ipInput">TTGO IP Address (from top-left of screen):</label>
+    <input id="ipInput" type="text" placeholder="e.g. 192.168.43.123" />
+    <button id="startBtn" type="button">START GPS</button>
 
-static void drawGeoScreen() {
-  canvas.fillSprite(TFT_BLACK);
-  canvas.setTextSize(2);
-  canvas.setTextColor(TFT_CYAN, TFT_BLACK);
-  canvas.setCursor(12, 16);
-  canvas.print("IP GEO");
+    <div class="speed"><span id="spdVal">0.0</span> km/h</div>
+    <div class="status" id="statusText">Enter TTGO IP and tap START GPS.</div>
+  </div>
 
-  canvas.setTextSize(3);
-  canvas.setTextColor(TFT_GREENYELLOW, TFT_BLACK);
-  canvas.setCursor(12, 48);
-  canvas.print(cityText);
+  <script>
+    const ipInput = document.getElementById("ipInput");
+    const startBtn = document.getElementById("startBtn");
+    const spdVal = document.getElementById("spdVal");
+    const statusText = document.getElementById("statusText");
 
-  canvas.setTextSize(1);
-  canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  canvas.setCursor(12, 95);
-  canvas.print("Public IP: ");
-  canvas.print(ipText);
+    let watchId = null;
+    let lastSendMs = 0;
 
-  canvas.pushSprite(0, 0);
-}
+    const savedIp = localStorage.getItem("ttgo_ip");
+    if (savedIp) ipInput.value = savedIp;
 
-void setup() {
-  Serial.begin(115200);
-  pinMode(4, OUTPUT);
-  digitalWrite(4, HIGH);
+    function sendSpeedToTtgo(ip, kmh) {
+      const now = Date.now();
+      if (now - lastSendMs < 250) return;
+      lastSendMs = now;
 
-  tft.init();
-  tft.setRotation(1);
-  tft.fillScreen(TFT_BLACK);
+      const beacon = new Image();
+      beacon.src = "http://" + ip + "/s?v=" + kmh.toFixed(1) + "&t=" + now;
+    }
 
-  canvas.setColorDepth(16);
-  canvas.createSprite(240, 135);
+    startBtn.addEventListener("click", () => {
+      const ip = ipInput.value.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+      if (!ip) {
+        statusText.textContent = "Please enter the TTGO IP address first.";
+        return;
+      }
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-}
+      localStorage.setItem("ttgo_ip", ip);
 
-void loop() {
-  uint32_t now = millis();
-  if (WiFi.status() == WL_CONNECTED && (lastFetchMs == 0 || now - lastFetchMs >= 30000UL)) {
-    lastFetchMs = now;
-    fetchIpGeo();
-  }
-  drawGeoScreen();
-  delay(100);
-}
+      if (!navigator.geolocation) {
+        statusText.textContent = "GPS is not supported on this browser.";
+        return;
+      }
+
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+
+      statusText.textContent = "Waiting for GPS signal...";
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const mps = pos.coords.speed;
+          const kmh = (typeof mps === "number" && !Number.isNaN(mps) && mps >= 0) ? mps * 3.6 : 0.0;
+          spdVal.textContent = kmh.toFixed(1);
+          sendSpeedToTtgo(ip, kmh);
+          statusText.textContent = "Sending to http://" + ip + "/s?v=" + kmh.toFixed(1);
+        },
+        (err) => {
+          statusText.textContent = "GPS Error: " + err.message;
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 500,
+          timeout: 10000
+        }
+      );
+    });
+  </script>
+</body>
+</html>
